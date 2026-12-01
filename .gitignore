@@ -3,9 +3,7 @@ node_modules/
 # 构建产物
 dist/
 dist-electron/
-release/
-release-new/
-release-check/
+release*/
 
 # 日志与系统文件
 *.log

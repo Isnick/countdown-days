@@ -37,8 +37,50 @@ if (!fs.existsSync(cli)) {
 const extra = process.argv.slice(2)
 const args = [cli, ...(extra.length ? [] : ['--win']), ...extra]
 
+// 允许用 -c.directories.output=xxx 临时改输出目录，清理和报告都要跟着走
+const override = extra
+  .map((arg) => /^--?c(onfig)?\.directories\.output=(.+)$/.exec(arg)?.[2])
+  .find(Boolean)
+const outDir = path.join(rootDir, override ?? 'release')
+
+/**
+ * electron-builder 解包 Electron 本体时会先写 <appOutDir>.tmp 再原子改名。
+ * 上一次打包被 Ctrl+C / 断网打断，这个临时目录就会留在 release/ 里，下次启动时
+ * 它先去删——如果里面的文件被占用（杀软扫描、索引服务、另一个实例），
+ * 就会甩出一整段 safe-delete 堆栈，看起来像代码问题。这里提前删一次，
+ * 删不掉就直说是谁占着，别让人去读堆栈。
+ */
+function cleanStaleStage(dir) {
+  for (const name of ['win-unpacked.tmp', 'win-unpacked.tmp.decompress']) {
+    const target = path.join(dir, name)
+    if (!fs.existsSync(target)) continue
+    try {
+      fs.rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 })
+      console.log(`[package] 已清理上次打包的临时目录：${path.relative(rootDir, target)}`)
+    } catch (err) {
+      console.error(`\n[package] 清不掉上次的临时目录：${target}`)
+      console.error(`[package] ${err.code ? `${err.code} ` : ''}${err.message}`)
+      console.error(
+        '[package] 多半是杀软 / 索引服务还占着里面的文件。重启一次电脑后重跑 npm run build 即可，' +
+          '也可以手动删掉这个目录。'
+      )
+      console.error(
+        '[package] 不想重启的话，可以换个输出目录先出包：\n' +
+          `  npm run package -- -c.directories.output=release-build\n` +
+          '  出完把 .exe 挪回 release/ 即可。\n'
+      )
+      return false
+    }
+  }
+  return true
+}
+
 console.log(`\n[package] electron-builder ${extra.length ? extra.join(' ') : '--win'}`)
+console.log(`[package] 输出目录：${path.relative(rootDir, outDir) || '.'}`)
 console.log(`[package] 工具包镜像：${env.ELECTRON_BUILDER_BINARIES_MIRROR}\n`)
+
+fs.mkdirSync(outDir, { recursive: true })
+if (!cleanStaleStage(outDir)) process.exit(1)
 
 const child = spawn(process.execPath, args, { cwd: rootDir, stdio: 'inherit', env })
 
@@ -55,12 +97,6 @@ child.on('close', (code) => {
 
 /** 打包成功后把产物路径打出来，省得去猜在哪个目录 */
 function report() {
-  // 允许用 -c.directories.output=xxx 临时改输出目录，报告要跟着走
-  const override = process.argv
-    .slice(2)
-    .map((arg) => /^--?c(onfig)?\.directories\.output=(.+)$/.exec(arg)?.[2])
-    .find(Boolean)
-  const outDir = path.join(rootDir, override ?? 'release')
   if (!fs.existsSync(outDir)) return
 
   const artifacts = fs

@@ -14,7 +14,7 @@
  * 主进程（electron/）和渲染进程（src/）都从这里取值，不存在第二份定义。
  */
 
-import type { HolidayRule, Settings } from './types'
+import type { BoardModuleId, HolidayRule, Settings } from './types'
 
 /* ============================================================
  * 1. 应用标识 / 窗口 / 关于
@@ -124,9 +124,32 @@ export const TRENDING = {
   defaultModel: 'gpt-4o-mini'
 } as const
 
+/**
+ * 看板模块清单（顺序即默认顺序）。
+ * span = full 的占满整行；half 的两两并排，具体和谁做邻居取决于当前排序。
+ * 隐藏与否不在这里，存在 Settings.dashboard.hidden 里。
+ */
+export const BOARD_MODULES: Array<{
+  id: BoardModuleId
+  name: string
+  desc: string
+  span: 'half' | 'full'
+}> = [
+  { id: 'work', name: '下班倒计时', desc: '大号数字 + 今天的工作进度', span: 'half' },
+  { id: 'life', name: '我已经活了', desc: '活了多少天 + 下次生日', span: 'half' },
+  { id: 'holiday', name: '假期倒计时', desc: '一行横向滑动，点开看详情', span: 'full' },
+  { id: 'market', name: '行情看板', desc: '上证指数 / 涨跌停家数 / 伦敦金', span: 'full' },
+  { id: 'sit', name: '久坐提醒', desc: '水位球 + 起来活动的按钮', span: 'half' },
+  { id: 'progress', name: '时间进度', desc: '今天 / 本周 / 今年走了多少', span: 'half' }
+]
+
 export const DEFAULTS: Settings = {
   workStart: '09:00',
   workEnd: '18:00',
+  /** 午休默认 12:00 — 13:30：这一段不累计久坐，下午从 0 重新开始 */
+  lunchStart: '12:00',
+  lunchEnd: '13:30',
+  lunchEnabled: true,
   workDays: [1, 2, 3, 4, 5],
   birthday: '',
   sitEnabled: true,
@@ -137,11 +160,43 @@ export const DEFAULTS: Settings = {
   lowMemoryMode: false,
   /** null = 还没拖过，按右下角停靠 */
   miniPosition: null,
+  dashboard: { order: BOARD_MODULES.map((m) => m.id), hidden: [] },
   trendingEnabled: true,
   trendingPollHours: TRENDING.pollHours.defaultValue,
   aiBaseUrl: TRENDING.defaultBaseUrl,
-  aiModel: TRENDING.defaultModel
+  aiModel: TRENDING.defaultModel,
+  marketEnabled: true
 }
+
+/**
+ * 行情看板：上证指数 / 涨跌停家数 / 伦敦金。
+ * 三个数据源都是公开接口，不需要 Key：
+ *   指数与涨跌停 —— 东方财富（JSON，字段是「乘过 100 的整数」，服务里再除回来）
+ *   伦敦金      —— 腾讯外盘 hf_XAU（GBK 编码，按 ~ 切字段）
+ * 只在国内交易时段高频刷新，夜里降频 —— 撮合都停了，刷再快也是同一个收盘价。
+ */
+export const MARKET = {
+  /** 上证指数：push2 快照接口 */
+  indexUrl: 'https://push2.eastmoney.com/api/qt/stock/get',
+  indexSecid: '1.000001',
+  /** 涨停 / 跌停池：data.tc 就是家数 */
+  limitUpUrl: 'https://push2ex.eastmoney.com/getTopicZTPool',
+  limitDownUrl: 'https://push2ex.eastmoney.com/getTopicDTPool',
+  /** 涨跌停池接口的公开 ut 令牌（网页端用的同一个） */
+  limitToken: '7eea3edcaed734bea9cbfc24409ed989',
+  /** 伦敦金现货 */
+  goldUrl: 'https://qt.gtimg.cn/q=hf_XAU',
+  /** 交易时段内的刷新间隔 */
+  pollMs: 60_000,
+  /** 收盘后 / 周末的刷新间隔 */
+  idlePollMs: 10 * 60_000,
+  requestTimeoutMs: 8_000,
+  /** A 股连续竞价时段（分钟数，09:15 — 15:30），之外降频 */
+  activeFrom: 9 * 60 + 15,
+  activeTo: 15 * 60 + 30,
+  /** 数据来源说明（界面上标一下，别让人以为数据是本机算的） */
+  source: '行情来自东方财富 / 腾讯财经，仅供参考'
+} as const
 
 export const LIMITS = {
   /** 久坐提醒间隔（分钟） */
@@ -153,6 +208,49 @@ export const LIMITS = {
   /** 工作日至少要留一天，否则倒计时无解 */
   minWorkDays: 1
 } as const
+
+/**
+ * 久坐分级 —— 计时只累加、不自动归零，所以「进度」不再是一条会到头的条。
+ * 这里按「已坐时长 ÷ 提醒间隔」的倍数分档，颜色 / 文案 / 危害提示都跟着走。
+ * 阈值放在 shared 里，主进程（通知）和渲染进程（卡片）用的是同一套。
+ */
+export const SIT_LEVELS = [
+  {
+    key: 'calm',
+    name: '正常',
+    minRatio: 0,
+    headline: '节奏还不错',
+    hazard: '血液循环正常，保持每小时起来活动一次就好。'
+  },
+  {
+    key: 'warm',
+    name: '偏久',
+    minRatio: 0.55,
+    headline: '坐得有点久了',
+    hazard: '腰背肌肉开始僵硬，肩颈也会跟着发紧，可以站起来伸个懒腰。'
+  },
+  {
+    key: 'alert',
+    name: '该动了',
+    minRatio: 1,
+    headline: '该起来活动了',
+    hazard: '下肢血流变慢，腰椎间盘压力明显高于站立时，走两分钟就能缓解。'
+  },
+  {
+    key: 'danger',
+    name: '久坐伤身',
+    minRatio: 1.75,
+    headline: '已经坐太久了',
+    hazard: '代谢率下降、腿部血液淤积，腰椎与颈椎的负担在成倍累积。'
+  },
+  {
+    key: 'critical',
+    name: '严重久坐',
+    minRatio: 3,
+    headline: '必须站起来了',
+    hazard: '血栓与心血管风险会随久坐时长上升，先站起来走五分钟再坐下。'
+  }
+] as const
 
 /** 设置项的合法形态（落盘前统一消毒用） */
 export const PATTERNS = {
@@ -170,10 +268,10 @@ export const PATTERNS = {
 /** 久坐提醒间隔的可选值（分钟） */
 export const SIT_INTERVAL_OPTIONS = [30, 45, 60, 90, 120] as const
 
-/** 提醒范围 */
+/** 提醒范围（全天也会跳过午休那一段） */
 export const SIT_SCOPE_OPTIONS = [
   { value: 'work', label: '工作时段提醒' },
-  { value: 'all', label: '全天提醒' }
+  { value: 'all', label: '全天（午休除外）' }
 ] as const
 
 /** 关闭窗口时的行为（值必须与 CloseAction 一致） */
@@ -208,6 +306,12 @@ export const TIMING = {
   clockTickMs: 1000,
   /** 主进程久坐检查间隔（10 秒粒度足够，几乎不占资源） */
   sitTickMs: 10_000,
+  /**
+   * 单次 tick 最多认多久的久坐增量。
+   * 合盖休眠 / 系统时钟跳变后，两次 tick 之间可能「过去」好几个小时，
+   * 那段时间人并不在座位上，不能算进累计时长。
+   */
+  sitMaxStepMs: 60_000,
   /** 久坐状态推送的最小间隔：状态没变化就不重复推，减少 IPC 与重渲染 */
   sitHeartbeatMs: 60_000,
   /** 设置项合并写盘的防抖 */
@@ -376,7 +480,11 @@ export const IPC = {
   trendingOpen: 'trending:open',
   aiTest: 'ai:test',
   secretsGet: 'secrets:get',
-  secretsSave: 'secrets:save'
+  secretsSave: 'secrets:save',
+  /* 行情看板 */
+  marketGet: 'market:get',
+  marketRefresh: 'market:refresh',
+  marketChanged: 'market:changed'
 } as const
 
 /* ============================================================
@@ -391,9 +499,10 @@ export const COPY = {
   },
   sitAlert: {
     title: '该起来活动一下了',
-    body: (minutes: number) => `你已经连续坐了 ${minutes} 分钟。站起来走两分钟，喝口水，看看远处。`,
-    toastBody: (minutes: number) =>
-      `你已经连续坐了 ${minutes} 分钟。站起来走两分钟、接杯水、看看远处，腰会谢谢你。`
+    body: (minutes: number, hazard?: string) =>
+      `你已经连续坐了 ${minutes} 分钟。${hazard ?? '站起来走两分钟，喝口水，看看远处。'}`,
+    toastBody: (minutes: number, hazard?: string) =>
+      `已经连续坐了 ${minutes} 分钟。${hazard ?? '站起来走两分钟、接杯水、看看远处，腰会谢谢你。'}`
   },
   notifyTest: {
     title: '现在是测试通知',

@@ -5,12 +5,13 @@
 
 ## 1. 项目概览
 
-「倒数日」是一个 Windows 桌面倒计时工具（Electron 应用），把四件事拼在一个常驻窗口里：
+「倒数日」是一个 Windows 桌面倒计时工具（Electron 应用），把几件事拼在一个常驻窗口里：
 
 - **下班倒计时**：大号数字 + 工作进度条，支持自定义上下班时间、工作日、调休补班日判断
-- **假期倒计时**：9 张卡片覆盖 2027 全年 + 2028 元旦/春节（含调休补班日），数据来自国务院办公厅通知，写死在 `shared/constants.ts` 的 `HOLIDAY_TABLE`
+- **假期倒计时**：9 张卡片覆盖 2027 全年 + 2028 元旦/春节（含调休补班日），数据来自国务院办公厅通知，写死在 `shared/constants.ts` 的 `HOLIDAY_TABLE`；卡片只占一行，横向滚动 + 点击进详情弹窗
+- **行情看板**：上证指数（含涨停 / 跌停家数、成交额）+ 伦敦金 XAU/USD，主进程定时抓取，涨红跌绿
 - **我已经活了**：出生天数 + 距下次生日
-- **久坐提醒**：水位球 + 系统通知 + 任务栏闪烁，计时跑在主进程（窗口最小化/收托盘/收成胶囊都照常计时）
+- **久坐提醒**：水位球 + 系统通知 + 任务栏闪烁，计时跑在主进程（窗口最小化/收托盘/收成胶囊都照常计时）；一天按午休切成上午 / 下午两段，午休（默认 12:00 — 13:30）与下班后都不累计，进入新一段从 0 重算；段内只有 `我起来活动了` 能清零，风险等级按「已坐 ÷ 间隔」分五档换色
 - 附属功能：时间进度（今天/本周/今年）、迷你胶囊窗（置顶小窗，快捷键 `Ctrl+Alt+D`）、全年日历（农历/节气）、技术雷达（抓 GitHub 新项目 + OpenAI 兼容接口 AI 解读，可选）
 
 - 包名 `countdown-days`，版本 2.0.0，productName `CountdownDays`，AppId `com.demo.countdown`
@@ -47,6 +48,7 @@
 │     ├─ secrets-store.ts    API Key 加密存储（safeStorage / DPAPI）
 │     ├─ trending-service.ts 技术雷达抓取调度（含睡眠唤醒补抓）
 │     ├─ trending-store.ts   技术雷达快照持久化
+│     ├─ market-service.ts   行情抓取调度（上证指数 / 涨跌停 / 伦敦金）
 │     ├─ ai-service.ts       OpenAI 兼容接口调用
 │     └─ tray-icon.ts        托盘图标
 │
@@ -56,10 +58,11 @@
 │  ├─ index.html / mini.html 两个页面入口（CSP 占位符 <!--CSP--> 在这里）
 │  ├─ api/bridge.ts          window.api 的类型化封装，组件不直接碰 window.api
 │  ├─ components/            按功能分目录：work/ holiday/ life/ sit/ progress/
-│  │                         calendar/ trending/ settings/ layout/ common/
+│  │                         calendar/ market/ trending/ settings/ layout/ common/
 │  ├─ composables/           可复用响应式逻辑：useClock / useSettings / useSit /
 │  │                         useWorkCountdown / useHolidays / useLifeStats /
-│  │                         useTimeProgress / useStageFit / useTodayLine / useTrending …
+│  │                         useTimeProgress / useStageFit / useTodayLine /
+│  │                         useTrending / useMarket / useDashboard …
 │  ├─ plugins/element.ts     Element Plus 按需注册（组件 + 样式都要手动加）
 │  ├─ styles/                tokens.css（设计变量）/ base.css / widgets.css /
 │  │                         element.css（EP 覆写）/ mini.css
@@ -68,12 +71,14 @@
 │
 ├─ shared/                   主进程与渲染进程共享（唯一真相来源）
 │  ├─ constants.ts           所有写死的配置：APP / DEFAULTS / LIMITS / OPTIONS /
-│  │                         TIMING / TRENDING / PATTERNS / HOLIDAY_TABLE /
-│  │                         MAKEUP_WORKDAYS / IPC 通道名 / COPY 文案
+│  │                         TIMING / SIT_LEVELS / TRENDING / MARKET / PATTERNS /
+│  │                         HOLIDAY_TABLE / MAKEUP_WORKDAYS / IPC 通道名 / COPY 文案
 │  ├─ types.ts               跨进程类型（Settings / SitState / Trending* / DesktopApi …）
+│  ├─ sit.ts                 久坐分段（上午/午休/下午）+ 分级换算（已坐 ÷ 间隔 → 五档）+ 时长格式化
 │  └─ date.ts                共用日期工具
 │
 ├─ scripts/                  构建 / 开发 / 打包 / 数据脚本（Node ESM .mjs）
+├─ build/installer.nsh        NSIS 安装器自定义逻辑（覆盖安装：检测旧版本 → 关掉旧进程 → 清空安装目录）
 ├─ docs/screenshots/         README 用截图
 └─ dist/ dist-electron/ release*/   构建产物（已 gitignore）
 ```
@@ -92,7 +97,18 @@
 | `node scripts/gen-calendar-data.mjs` | 重新生成农历/节气数据表 `src/utils/calendar-data.ts`（1900–2100） |
 | `node scripts/verify-calendar.mjs [起始年] [结束年]` | 用 lunar-javascript 逐日对拍运行时农历实现，不一致则以非 0 退出 |
 
-打包脚本 `scripts/package.mjs` 默认把 `ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR` 指向 npmmirror（国内网络直连 GitHub 容易中断）；设同名环境变量可覆盖。
+打包脚本 `scripts/package.mjs` 默认把 `ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR` 指向 npmmirror（国内网络直连 GitHub 容易中断）；设同名环境变量可覆盖。打包前它会先删掉上次中断留下的 `win-unpacked.tmp`（electron-builder 自己删会甩 safe-delete 堆栈），删不掉就直说是文件被占用。
+
+### 构建约定（重要）
+
+**大更新做完默认直接出包，不用等用户开口。** 判定为「大更新」的情形：新增或改动用户看得见的功能、改 `shared/` 里的数据结构 / 默认值、动主进程或 IPC、动打包配置。流程固定为：
+
+1. `npm run typecheck` 必须先过（有错就修，不带错打包）；
+2. `npm run build` 出完整包：渲染进程 + 主进程 + NSIS 安装包 + portable，产物落在 `release/`；
+3. 在最终回复里报产物名、大小和出包时间，并说明这次构建包含哪些改动；
+4. 如果卡在 `release/win-unpacked.tmp` 被占用（杀软 / 索引服务 / 残留实例），不要反复重试，改用
+   `npm run package -- -c.directories.output=release-build` 出包，再把 `.exe` / `.blockmap` 挪回 `release/`，核对大小后删掉临时目录；
+5. 只有纯文案、注释、样式微调这类改动可以只跑 `npm run typecheck`，不必出包。
 
 ## 5. 架构要点（改代码前必须知道）
 
@@ -108,13 +124,22 @@
 
 6. **CSP 按环境注入**：`vite.config.mts` 里的插件在构建时替换 HTML 中的 `<!--CSP-->` 占位符——开发态放行 Vite 的 ws/eval，打包后收紧到 `file:`。新增 HTML 入口要保留该占位符。
 
-7. **久坐计时在主进程**：`SitService` 每 10 秒 tick，状态通过 `IPC.sitState` 广播给**所有**窗口（主界面和胶囊都订阅）；通知、任务栏闪烁也在主进程触发。
+7. **久坐计时在主进程**：`SitService` 每 10 秒 tick，状态通过 `IPC.sitState` 广播给**所有**窗口（主界面和胶囊都订阅）；通知、任务栏闪烁也在主进程触发。累计时长按「两次 tick 的增量」累加而不是 `now - since`，单步上限 `TIMING.sitMaxStepMs`（合盖休眠 / 系统时钟跳变不算久坐）。**时段划分**由 `shared/sit.ts` 的 `sitSegmentOf()` 统一算（上午 / 午休 / 下午 / 工作时段 / 时段外）：`syncSegment()` 发现换段时，进段（早上上班、午休结束）从 0 重算，出段（午休、下班）只暂停不清零；`reset()` 是段内唯一清零入口，`snooze()` 只设 `muteUntil` 不碰计时。午休窗口在 `settings-store.normalizeSettings()` 里校验（必须落在上下班之间），配置不合法时退回默认窗口或关闭午休。分级阈值与文案在 `shared/constants.ts` 的 `SIT_LEVELS`，`shared/sit.ts` 负责换算与时长格式化，主进程（通知正文）和渲染进程（卡片/胶囊）共用。
 
 8. **省内存模式**：`lowMemoryMode` 关闭硬件加速，必须在 `app.ready` 之前决定，所以 `settings-store.ts` 里有一次破例的同步读盘（`peekLowMemoryMode`）；改动后需重启生效。
 
 9. **窗口不可见时暂停无限动画**：根节点挂 `app-idle` class，CSS 据此停掉水位球/光晕动画。新增无限动画时要遵守同一约定。
 
 10. **技术雷达**（`trending-*`）：主进程定时抓 GitHub Search API（最近 30 天创建、star ≥ 100），快照落盘；AI 解读走用户自配的 OpenAI 兼容接口，提示词版本号 `TRENDING.promptVersion` 变更会让旧解读自动重跑。`powerMonitor` 处理睡眠唤醒补抓。
+
+11. **行情看板**（`market-*`）：`MarketService` 三路并发抓取 —— 东方财富 push2（上证指数快照，价格字段都是乘过 100 的整数）、东方财富涨停 / 跌停池（`data.tc` 就是家数）、腾讯外盘 `hf_XAU`（**GBK 编码、逗号分隔**，要 `TextDecoder('gbk')`）。盘中一分钟、收盘后十分钟一轮，用 setTimeout 链排程。单路失败只保留该项上一笔数据，`MarketSnapshot.error` 里写明原因。开关 `Settings.marketEnabled` 关掉后不再发起任何请求。
+
+12. **安装器**（`build/installer.nsh`，由 `package.json` 的 `nsis.include` 引入）：`customInit` 读注册表 `DisplayVersion`（查不到再看 `$INSTDIR` 里有没有 exe）判断本机有没有旧版本，有就在非静默模式下提示「将覆盖安装」；`customRemoveFiles` 用 `RMDir /r $INSTDIR` 整目录清空，删不掉主程序说明被占用，直接 `SetErrorLevel 3` + `Quit`，不留下装一半的状态。**只清程序目录，`%APPDATA%\countdown-days` 不动**。注意这个文件会参与两次 NSIS 编译（安装器 + 卸载器），只在安装器里用的变量要放在 `!ifndef BUILD_UNINSTALLER` 里，否则 NSIS 6001 警告会被 electron-builder 当成错误。
+
+13. **看板布局**（`dashboard`）：模块清单在 `BOARD_MODULES`（`span: full` 占满整行 / `half` 两两并排），顺序与显隐存在 `Settings.dashboard = { order, hidden }`，由 `useDashboard` 读写、`App.vue` 用 `<component :is>` 按序渲染进 `.board` 网格（`widgets.css`）。隐藏模块仍留在 `order` 里，重新勾上回原位；`normalizeSettings` 会丢掉未知 id、补齐缺失模块、保证至少一个可见。
+    - **踩过的坑**：`settings.dashboard` 是 reactive 代理，里面的 `order` / `hidden` 数组也是 Proxy，直接丢给 IPC 会报 `An object could not be cloned`，界面看起来变了、其实没落盘。落盘前必须摊成普通数组（见 `useDashboard.persist`）。
+    - 布局变化会改变内容高度，`App.vue` 里 watch `settings.dashboard` 后调 `useStageFit` 的 `fit()` 重新量缩放。
+    - 行情模块被隐藏时 `MarketService.reschedule()` 会 `stop()`，一条请求都不发。
 
 ## 6. 代码风格约定
 
@@ -141,21 +166,27 @@
 - 渲染进程安全配置集中在 `window-manager.ts` 的 `rendererPreferences()`：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`。新增窗口必须复用这份配置。
 - 页面内外链一律 `setWindowOpenHandler` 拒绝并交给系统浏览器；`trendingOpen` 只接受 `https://github.com/` 开头的 URL。
 - 设置存 `%APPDATA%\countdown-days\settings.json`；API Key 单独存 `secrets.json`，走 Electron `safeStorage`（Windows 上底层 DPAPI，绑定当前用户）；无可用 keyring 时退回 base64（只是编码不是加密，代码里有警告）。**密钥明文永远不出主进程**，渲染进程只能拿到掩码（`SecretStatus`）。
-- 除技术雷达的 GitHub 请求和用户自配的 AI 接口外，应用不发起任何网络请求，无埋点上报。
+- 除技术雷达的 GitHub 请求、行情接口（东方财富 / 腾讯财经）和用户自配的 AI 接口外，应用不发起任何网络请求，无埋点上报。
 
 ## 9. 常见改动点速查
 
 | 想改什么 | 改哪里 |
 | --- | --- |
-| 默认上下班时间、工作日、久坐默认值 | `shared/constants.ts` → `DEFAULTS` |
+| 默认上下班时间、工作日、午休时段、久坐默认值 | `shared/constants.ts` → `DEFAULTS` |
 | 窗口尺寸、标题栏配色、迷你胶囊尺寸 | `shared/constants.ts` → `APP.window` |
 | 假期与调休安排（每年国办发文后追加） | `shared/constants.ts` → `HOLIDAY_TABLE` / `MAKEUP_WORKDAYS` |
 | 久坐间隔上限、稍后提醒时长 | `shared/constants.ts` → `LIMITS` / `OPTIONS` |
+| 久坐分级阈值与危害文案（五档） | `shared/constants.ts` → `SIT_LEVELS`，换算在 `shared/sit.ts` |
+| 久坐卡片配色 | `src/components/sit/SitCard.vue` 的 `.lv-*` 变量 + `SitOrb.vue` 的 `--liq-*` |
 | 技术雷达抓取口径 / AI 批次与成本控制 | `shared/constants.ts` → `TRENDING` |
+| 行情刷新频率、数据源地址、交易时段 | `shared/constants.ts` → `MARKET` |
 | 主题色、间距、字体 | `src/styles/tokens.css` |
 | 某个卡片的布局 | `src/components/<功能>/` 下对应组件 |
 | 新增 IPC 能力 | `shared/constants.ts`(IPC) + `shared/types.ts`(DesktopApi) + `electron/preload.ts` + `electron/ipc/register-ipc.ts` |
 | 安装包名称、图标、目标平台 | `package.json` → `build` 段 |
+| 安装器的覆盖安装 / 清理逻辑 | `build/installer.nsh`（`nsis.include` 引入） |
+| 看板默认顺序、模块名称 / 占几列 | `shared/constants.ts` → `BOARD_MODULES` |
+| 新增一个看板模块 | `BOARD_MODULES` + `BoardModuleId` + `App.vue` 的 `BOARD_COMPONENTS` |
 
 ## 10. 已知限制
 

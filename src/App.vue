@@ -4,12 +4,13 @@
  * 这里只做三件事：拉起初始数据、把主进程的推送接到对应 store、拼布局。
  * 具体的计算在 composables/，视觉在 components/。
  */
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, type Component } from 'vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { COPY } from '@shared/constants'
-import type { AppMeta } from '@shared/types'
+import type { AppMeta, BoardModuleId } from '@shared/types'
 import { bridge, hasBridge } from '@/api/bridge'
 import { useClock } from '@/composables/useClock'
+import { useDashboard } from '@/composables/useDashboard'
 import { useSettings } from '@/composables/useSettings'
 import { useSit } from '@/composables/useSit'
 import { useTodayLine } from '@/composables/useTodayLine'
@@ -20,19 +21,23 @@ import AppFooter from '@/components/layout/AppFooter.vue'
 import WorkCountdownCard from '@/components/work/WorkCountdownCard.vue'
 import LifeCard from '@/components/life/LifeCard.vue'
 import HolidaySection from '@/components/holiday/HolidaySection.vue'
+import MarketSection from '@/components/market/MarketSection.vue'
 import SitCard from '@/components/sit/SitCard.vue'
 import ProgressCard from '@/components/progress/ProgressCard.vue'
 import SitAlertToasts from '@/components/sit/SitAlertToasts.vue'
 import SettingsDialog from '@/components/settings/SettingsDialog.vue'
+import BoardModulesDialog from '@/components/settings/BoardModulesDialog.vue'
 import CalendarDialog from '@/components/calendar/CalendarDialog.vue'
 import TrendingDialog from '@/components/trending/TrendingDialog.vue'
 
 const now = useClock()
 const { settings, load: loadSettings, applyRemote } = useSettings()
 const { load: loadSit, apply: applySit } = useSit()
+const { visibleModules } = useDashboard()
 
 const meta = ref<AppMeta | null>(null)
 const settingsOpen = ref(false)
+const boardOpen = ref(false)
 const calendarOpen = ref(false)
 const trendingOpen = ref(false)
 const toastRef = ref<InstanceType<typeof SitAlertToasts> | null>(null)
@@ -42,6 +47,46 @@ const appRef = ref<HTMLElement | null>(null)
 const { fit } = useStageFit(stageRef, appRef)
 
 const todayLine = useTodayLine(now)
+
+/* ---------------- 看板模块 ---------------- */
+/** 模块 id → 组件。新增模块时这里、shared/types.ts 的 BoardModuleId、BOARD_MODULES 一起加 */
+const BOARD_COMPONENTS: Record<BoardModuleId, Component> = {
+  work: WorkCountdownCard,
+  life: LifeCard,
+  holiday: HolidaySection,
+  market: MarketSection,
+  sit: SitCard,
+  progress: ProgressCard
+}
+
+/**
+ * 各模块要的参数不一样：卡片要 now（下班 / 活了多少天还要 settings），
+ * 行情自己从主进程拿数据，什么都不用传。
+ */
+function propsOf(id: BoardModuleId): Record<string, unknown> {
+  if (id === 'market') return {}
+  if (id === 'work' || id === 'life') return { now: now.value, settings }
+  return { now: now.value }
+}
+
+const boardModules = computed(() =>
+  visibleModules.value
+    // 行情总开关关掉时整块不渲染：没人看，主进程那边也会停掉抓取
+    .filter((module) => module.id !== 'market' || settings.marketEnabled)
+    .map((module) => ({
+      id: module.id,
+      full: module.span === 'full',
+      comp: BOARD_COMPONENTS[module.id],
+      props: propsOf(module.id)
+    }))
+)
+
+// 模块增减、换序都会改变内容高度，缩放要重新量一次；不然会留着上一次的缩放比
+watch(
+  () => settings.dashboard,
+  () => void nextTick(fit),
+  { deep: true }
+)
 
 const unsubscribers: Array<() => void> = []
 
@@ -72,9 +117,9 @@ onMounted(async () => {
   unsubscribers.push(
     // 主进程推来的久坐状态（跨天清零 / 间隔调整 / 暂停恢复）
     api.onSitState(applySit),
-    api.onSitAlert(({ minutes }) => {
+    api.onSitAlert(({ minutes, level }) => {
       playChime()
-      toastRef.value?.push(minutes)
+      toastRef.value?.push(minutes, level)
     }),
     // 「恢复默认设置」后主进程也会广播一次
     api.onSettingsChanged(({ settings: next, sit }) => {
@@ -107,6 +152,12 @@ function openSettingsFromTrending(): void {
   settingsOpen.value = true
 }
 
+/** 设置里点「配置」：先收起设置，别让两个弹层叠在一起 */
+function openBoardFromSettings(): void {
+  settingsOpen.value = false
+  boardOpen.value = true
+}
+
 /** 设置里点「打开技术雷达」：反过来走一遍 */
 function openTrendingFromSettings(): void {
   settingsOpen.value = false
@@ -131,17 +182,15 @@ function openTrendingFromSettings(): void {
 
     <div ref="stageRef" class="stage">
       <main ref="appRef" class="app">
-        <section class="hero">
-          <WorkCountdownCard :now="now" :settings="settings" />
-          <LifeCard :now="now" :settings="settings" />
-        </section>
-
-        <HolidaySection :now="now" />
-
-        <section class="bottom">
-          <SitCard :now="now" />
-          <ProgressCard :now="now" />
-        </section>
+        <div class="board">
+          <component
+            v-for="module in boardModules"
+            :key="module.id"
+            :is="module.comp"
+            v-bind="module.props"
+            :class="{ 'is-full': module.full }"
+          />
+        </div>
 
         <AppFooter :settings-file="meta?.settingsFile" />
       </main>
@@ -154,6 +203,8 @@ function openTrendingFromSettings(): void {
       v-model="settingsOpen"
       :meta="meta"
       @open-trending="openTrendingFromSettings"
+      @open-board="openBoardFromSettings"
     />
+    <BoardModulesDialog v-model="boardOpen" />
   </el-config-provider>
 </template>

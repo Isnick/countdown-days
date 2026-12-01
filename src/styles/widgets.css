@@ -24,17 +24,53 @@
   transform-origin: top center;
 }
 
-.hero {
+/* ---------- 看板网格 ----------
+ * 模块顺序和显隐由「看板模块」配置决定（useDashboard），这里只管两列排版：
+ * 半行模块两两并排，整行模块（假期、行情）占满一行。 */
+.board {
   display: grid;
-  grid-template-columns: minmax(0, 1.14fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: clamp(9px, 1.4vh, 14px);
-  flex: none;
+  align-items: stretch;
 }
 
-.bottom {
-  display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-  gap: clamp(9px, 1.4vh, 14px);
+.board > .is-full {
+  grid-column: 1 / -1;
+}
+
+/* ---------- 区块标题（假期 / 行情共用） ---------- */
+.section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 2px clamp(6px, 1vh, 10px);
+}
+
+.section-head h2 {
+  margin: 0;
+  font-size: 13px;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: #cfd8e6;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.section-head .sec-note {
+  font-size: 11px;
+  color: var(--dim);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.section-head .sec-tools {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
 }
 
 /* ---------- 卡片外壳 ---------- */
@@ -112,6 +148,10 @@
 .dot-blue {
   background: var(--blue);
   color: var(--blue);
+}
+.dot-rose {
+  background: var(--rose);
+  color: var(--rose);
 }
 
 .card-label {

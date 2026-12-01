@@ -8,6 +8,7 @@ import { APP, COPY, IPC } from '../../shared/constants'
 import { getSettings, resetSettings, settingsFile, updateSettings } from '../services/settings-store'
 import type { SitService } from '../services/sit-service'
 import type { TrendingService } from '../services/trending-service'
+import type { MarketService } from '../services/market-service'
 import { saveSecrets } from '../services/secrets-store'
 import type {
   AppAction,
@@ -26,6 +27,8 @@ interface IpcContext {
   mini: { toggle: () => boolean; expand: () => void }
   /** 技术雷达：抓取调度 + 聚合视图 */
   trending: TrendingService
+  /** 行情看板：指数 / 涨跌停 / 黄金 */
+  market: MarketService
 }
 
 /**
@@ -68,7 +71,7 @@ function memorySnapshot(): MemoryStats {
   }
 }
 
-export function registerIpc({ getWindow, sit, hideToTray, mini, trending }: IpcContext): void {
+export function registerIpc({ getWindow, sit, hideToTray, mini, trending, market }: IpcContext): void {
   /* ---------------- 设置 ---------------- */
   ipcMain.handle(IPC.settingsGet, () => getSettings())
 
@@ -78,6 +81,8 @@ export function registerIpc({ getWindow, sit, hideToTray, mini, trending }: IpcC
     sit.notifySettingsChanged()
     // 轮询间隔 / 开关可能也变了，重排下一次抓取
     trending.reschedule()
+    // 行情开关可能刚被打开 / 关掉
+    market.reschedule()
 
     /*
      * 顺手把新设置推给「别的窗口」——现在有主界面和迷你胶囊两个。
@@ -96,6 +101,7 @@ export function registerIpc({ getWindow, sit, hideToTray, mini, trending }: IpcC
     const settings = await resetSettings()
     sit.reset()
     trending.reschedule()
+    market.reschedule()
     const payload = { settings, sit: sit.getState() }
     event.sender.send(IPC.settingsChanged, payload)
     return payload
@@ -147,6 +153,10 @@ export function registerIpc({ getWindow, sit, hideToTray, mini, trending }: IpcC
     trending.secretsChanged()
     return status
   })
+
+  /* ---------------- 行情看板 ---------------- */
+  ipcMain.handle(IPC.marketGet, () => market.getSnapshot())
+  ipcMain.handle(IPC.marketRefresh, () => market.refresh())
 
   // 窗口 / 系统动作统一走一个白名单通道，比开一堆 handle 好维护
   ipcMain.handle(IPC.appAction, (event, action: AppAction) => {

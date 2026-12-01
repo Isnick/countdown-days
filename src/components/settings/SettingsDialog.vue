@@ -20,11 +20,16 @@ import { MS_PER_DAY, pad2, parseDate } from '@shared/date'
 import { bridge } from '@/api/bridge'
 import { useSettings } from '@/composables/useSettings'
 import { useSit } from '@/composables/useSit'
+import { useDashboard } from '@/composables/useDashboard'
 import { thousands } from '@/utils/format'
 import WorkdayChips from '../common/WorkdayChips.vue'
 
 const props = defineProps<{ modelValue: boolean; meta: AppMeta | null }>()
-const emit = defineEmits<{ 'update:modelValue': [boolean]; 'open-trending': [] }>()
+const emit = defineEmits<{
+  'update:modelValue': [boolean]
+  'open-trending': []
+  'open-board': []
+}>()
 
 const open = computed({
   get: () => props.modelValue,
@@ -46,6 +51,26 @@ const workEnd = computed<string>({
   set: (value) => {
     if (value && PATTERNS.time.test(value)) save({ workEnd: value }, true)
   }
+})
+
+/** 午休：这一段不累计久坐，下午从 0 重新开始 */
+const lunchStart = computed<string>({
+  get: () => settings.lunchStart,
+  set: (value) => {
+    if (value && PATTERNS.time.test(value)) save({ lunchStart: value }, true)
+  }
+})
+
+const lunchEnd = computed<string>({
+  get: () => settings.lunchEnd,
+  set: (value) => {
+    if (value && PATTERNS.time.test(value)) save({ lunchEnd: value }, true)
+  }
+})
+
+const lunchEnabled = computed<boolean>({
+  get: () => settings.lunchEnabled,
+  set: (value) => save({ lunchEnabled: value }, true)
 })
 
 const birthday = computed<string>({
@@ -108,6 +133,22 @@ async function toMini(): Promise<void> {
   open.value = false
   await bridge?.toggleMini()
 }
+
+/* ---------------- 看板模块 ---------------- */
+const { modules: boardModules, visibleCount } = useDashboard()
+const dashboardHint = computed(
+  () => `当前显示 ${visibleCount.value} / ${boardModules.value.length} 个模块 · 点击配置显隐与顺序`
+)
+
+function openBoard(): void {
+  emit('open-board')
+}
+
+/* ---------------- 行情看板 ---------------- */
+const marketEnabled = computed<boolean>({
+  get: () => settings.marketEnabled,
+  set: (value) => save({ marketEnabled: value }, true)
+})
 
 /* ---------------- 技术雷达 ---------------- */
 const POLL_OPTIONS = [1, 3, 6, 12]
@@ -374,6 +415,34 @@ async function resetAll(): Promise<void> {
 
         <div class="sheet-section-label">工作日</div>
         <WorkdayChips :active="settings.workDays" @toggle="toggleWorkday" />
+
+        <!-- 午休：久坐计时在这里暂停，下午重新从 0 算 -->
+        <div class="sheet-section-label">午休</div>
+        <div class="row-2">
+          <label class="field">
+            <span>开始</span>
+            <el-time-picker
+              v-model="lunchStart"
+              format="HH:mm"
+              value-format="HH:mm"
+              :clearable="false"
+              :editable="false"
+              size="small"
+            />
+          </label>
+          <label class="field">
+            <span>结束</span>
+            <el-time-picker
+              v-model="lunchEnd"
+              format="HH:mm"
+              value-format="HH:mm"
+              :clearable="false"
+              :editable="false"
+              size="small"
+            />
+          </label>
+        </div>
+        <p class="sheet-hint">午休落在上下班之间才生效；这一段不累计久坐，结束后从 0 重新计时。</p>
       </div>
 
       <!-- 个人资料 -->
@@ -402,6 +471,17 @@ async function resetAll(): Promise<void> {
         </div>
       </div>
 
+      <!-- 看板模块：显隐与顺序都在独立的弹层里配 -->
+      <div class="sheet-section-title with-gap">看板</div>
+
+      <div class="switch-row">
+        <div>
+          <b>看板模块</b>
+          <span>{{ dashboardHint }}</span>
+        </div>
+        <el-button size="small" @click="openBoard">配置</el-button>
+      </div>
+
       <!-- 提醒 -->
       <div class="sheet-section-title with-gap">提醒</div>
 
@@ -427,6 +507,15 @@ async function resetAll(): Promise<void> {
           <span>下班后和周末不打扰你</span>
         </div>
         <el-switch v-model="sitWorkHoursOnly" />
+      </label>
+
+      <label class="switch-row">
+        <div>
+          <b>午休不计久坐</b>
+          <span v-if="lunchEnabled">{{ lunchStart || '—' }} — {{ lunchEnd || '—' }} 暂停，下午从 0 重新算</span>
+          <span v-else>当前上午与下午连成一段算</span>
+        </div>
+        <el-switch v-model="lunchEnabled" />
       </label>
 
       <!-- 窗口行为 -->
@@ -468,6 +557,17 @@ async function resetAll(): Promise<void> {
         <el-button size="small" @click="testNotify">发送测试通知</el-button>
         <el-button size="small" @click="restartApp">重启应用</el-button>
       </div>
+
+      <!-- 行情看板 -->
+      <div class="sheet-section-title with-gap">行情</div>
+
+      <label class="switch-row">
+        <div>
+          <b>联网获取行情</b>
+          <span>关掉后不再请求东方财富 / 腾讯财经；只想在页面上藏起来，用上面的「看板模块」</span>
+        </div>
+        <el-switch v-model="marketEnabled" />
+      </label>
 
       <!-- 技术雷达：GitHub 抓取 + 模型配置 -->
       <div class="sheet-section-title with-gap">技术雷达</div>
@@ -626,6 +726,14 @@ async function resetAll(): Promise<void> {
 .row-2 :deep(.el-date-editor),
 .row-2 :deep(.el-date-editor.el-input) {
   width: 100%;
+}
+
+/* 时间区下面的一行解释：别让人猜午休为什么没生效 */
+.sheet-hint {
+  margin: 8px 0 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--dim);
 }
 
 .sheet-fact {

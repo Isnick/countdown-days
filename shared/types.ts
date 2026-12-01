@@ -4,6 +4,10 @@
  * 保证 IPC 两端的字段名 / 结构永远一致。
  */
 
+/** 久坐分段的类型定义在 shared/sit.ts（那边要拿它做纯计算），这里只做转出 */
+import type { SitSegment } from './sit'
+export type { SitSegment }
+
 /** 假期卡片的强调色（对应 styles/tokens.css 里的 --tone-*） */
 export type ToneName = 'blue' | 'rose' | 'mint' | 'gold' | 'green' | 'violet' | 'red'
 
@@ -14,6 +18,18 @@ export type ToneName = 'blue' | 'rose' | 'mint' | 'gold' | 'green' | 'violet' | 
  *   quit —— 直接退出
  */
 export type CloseAction = 'ask' | 'tray' | 'quit'
+
+/** 看板上的一个模块。新增模块时这里、BOARD_MODULES、App.vue 的组件表要一起加 */
+export type BoardModuleId = 'work' | 'life' | 'holiday' | 'market' | 'sit' | 'progress'
+
+/**
+ * 看板布局：顺序 + 隐藏列表。
+ * order 里同时保留隐藏模块的位置，重新勾上时能回到原位而不是甩到最后。
+ */
+export interface DashboardLayout {
+  order: BoardModuleId[]
+  hidden: BoardModuleId[]
+}
 
 /** 屏幕坐标（窗口左上角），用于记住迷你胶囊停在哪 */
 export interface WindowPosition {
@@ -27,6 +43,12 @@ export interface Settings {
   workStart: string
   /** 下班时间 HH:MM */
   workEnd: string
+  /** 午休开始 HH:MM（这一段不累计久坐） */
+  lunchStart: string
+  /** 午休结束 HH:MM */
+  lunchEnd: string
+  /** 是否把午休当成休息段：关掉后上午 / 下午连成一段算 */
+  lunchEnabled: boolean
   /** 1=周一 … 7=周日 */
   workDays: number[]
   /** 出生日期 YYYY-MM-DD，空字符串表示未设置 */
@@ -52,6 +74,9 @@ export interface Settings {
    */
   miniPosition: WindowPosition | null
 
+  /** 看板模块的顺序与显隐 */
+  dashboard: DashboardLayout
+
   /* ---------------- 技术雷达（GitHub 热门） ---------------- */
   /** 是否在后台定时抓取 */
   trendingEnabled: boolean
@@ -61,18 +86,42 @@ export interface Settings {
   aiBaseUrl: string
   /** 模型名，例如 gpt-4o-mini / deepseek-chat */
   aiModel: string
+
+  /* ---------------- 行情看板 ---------------- */
+  /** 是否展示上证指数 / 涨跌停 / 伦敦金行情（关掉后不再发起行情请求） */
+  marketEnabled: boolean
 }
 
 /** 主进程持有的久坐计时状态 */
 export interface SitState {
-  /** 本轮「坐下来」的起点（毫秒时间戳） */
+  /** 本轮「坐下来」的起点（毫秒时间戳），点「我起来活动了」才会变 */
   since: number
+  /**
+   * 本轮累计久坐毫秒数。
+   * 只有手动重置才会归零；到点提醒、跨天、离开工作时段都不会清空，
+   * 暂停时这个值冻结不动（而不是被推到现在）。
+   */
+  elapsedMs: number
   /** 上次提醒时间戳，用于冷却 */
   lastAlertAt: number
+  /** 「稍后提醒」的静音截止时间；0 表示没有静音 */
+  muteUntil: number
   /** 今日已提醒次数 */
   alertsToday: number
+  /** 本轮（自上次手动重置以来）已提醒次数，用来算下一次提醒的门槛 */
+  alertsThisRound: number
   /** 当前是否在计时 */
   tracking: boolean
+  /**
+   * 当前处在哪一段：上午 / 午休 / 下午 / 工作时段 / 时段外。
+   * 上午与下午是分开计数的：进入新的一段会从 0 开始，
+   * 午休和下班之后是「暂停」而不是清零。
+   */
+  segment: SitSegment
+  /** 午休时间 HH:MM，用来在暂停时说明「为什么不计」 */
+  lunchStart: string
+  lunchEnd: string
+  lunchEnabled: boolean
   /** 提醒间隔（分钟） */
   intervalMin: number
   /** 提醒总开关 */
@@ -85,6 +134,8 @@ export interface SitState {
 export interface SitAlertPayload {
   minutes: number
   alertsToday: number
+  /** 风险等级 key，气泡据此换色 */
+  level: string
 }
 
 /** 应用元信息（关于 / 页脚展示） */
@@ -304,6 +355,56 @@ export interface AiTestResult {
   latencyMs?: number
 }
 
+/* ============================================================
+ * 行情看板：上证指数 / 涨跌停家数 / 伦敦金
+ * ============================================================ */
+
+/** 一个报价。指数和现货黄金用同一套字段，界面上一视同仁地排版 */
+export interface MarketQuote {
+  /** 代码：000001（上证指数）/ XAU（伦敦金） */
+  code: string
+  name: string
+  /** 最新价 */
+  price: number
+  /** 涨跌额，正数表示上涨 */
+  change: number
+  /** 涨跌幅，百分数：1.23 表示 +1.23% */
+  pct: number
+  /** 昨收 */
+  prevClose: number
+  /** 当日最高 / 最低，拿不到时为 0 */
+  high: number
+  low: number
+  /** 成交额（元）。只有指数有，黄金为 null */
+  turnover: number | null
+  /** 行情源给的时间 HH:MM，空字符串表示没给 */
+  time: string
+}
+
+/** 涨跌停家数（交易所口径的涨停 / 跌停只数） */
+export interface MarketLimitStats {
+  up: number
+  down: number
+  /** 数据对应的交易日 YYYY-MM-DD（周末 / 节假日前会回退到上一个交易日） */
+  date: string
+}
+
+/**
+ * 一次行情快照。抓取在主进程，渲染进程只负责展示。
+ * 某一项这次没抓到时保留上一笔（不会闪成空白），失败原因写在 error 里。
+ */
+export interface MarketSnapshot {
+  /** 本次抓取时间戳；0 表示还没抓过 */
+  at: number
+  /** 本次是否至少有一项抓成功 */
+  ok: boolean
+  /** 失败原因，空字符串表示全绿 */
+  error: string
+  index: MarketQuote | null
+  limit: MarketLimitStats | null
+  gold: MarketQuote | null
+}
+
 /** preload 通过 contextBridge 暴露给页面的能力（window.api） */
 export interface DesktopApi {
   getSettings(): Promise<Settings>
@@ -331,6 +432,13 @@ export interface DesktopApi {
   onSitState(cb: (state: SitState) => void): () => void
   onSitAlert(cb: (payload: SitAlertPayload) => void): () => void
   onSettingsChanged(cb: (payload: SettingsPayload) => void): () => void
+
+  /* ---- 行情看板 ---- */
+  /** 取当前快照（主进程缓存的那一份，不会触发抓取） */
+  marketSnapshot(): Promise<MarketSnapshot>
+  /** 立刻抓一次，忽略轮询间隔 */
+  marketRefresh(): Promise<MarketSnapshot>
+  onMarketChanged(cb: (snap: MarketSnapshot) => void): () => void
 
   /* ---- 技术雷达 ---- */
   trendingView(range: TrendingRange): Promise<TrendingView>

@@ -1,15 +1,17 @@
 <script setup lang="ts">
 /**
  * 久坐水位球：会浮动、会晃、液面有波纹。
- * 水位高度 = 久坐进度，中间显示百分比和「已坐 N 分钟」。
+ * 水位高度 = 相对本次提醒间隔的比例（超过就一直是满的），
+ * 颜色跟着风险等级走：金 → 琥珀 → 橙 → 红 → 深红。
+ * 中间显示累计坐了多少分钟，不再显示百分比 —— 计时只增不减，百分比没意义。
  */
 defineProps<{
-  pctText: string
+  minutesText: string
   liquidHeight: number
   caption: string
+  level: string
   isPaused: boolean
   isOff: boolean
-  isOver: boolean
 }>()
 
 /** 液面波形（单位坐标系 100×20，横向平铺两段实现无缝滚动） */
@@ -18,7 +20,7 @@ const WAVE_TRACKS = ['wave-a', 'wave-b'] as const
 </script>
 
 <template>
-  <div class="orb-wrap" :class="{ 'is-paused': isPaused, 'is-off': isOff, 'is-over': isOver }">
+  <div class="orb-wrap" :class="[`lv-${level}`, { 'is-paused': isPaused, 'is-off': isOff }]">
     <div class="orb-glow"></div>
 
     <div class="orb">
@@ -40,7 +42,7 @@ const WAVE_TRACKS = ['wave-a', 'wave-b'] as const
     </div>
 
     <div class="orb-center">
-      <b>{{ pctText }}<i>%</i></b>
+      <b>{{ minutesText }}<i>分</i></b>
       <span>{{ caption }}</span>
     </div>
   </div>
@@ -221,25 +223,55 @@ const WAVE_TRACKS = ['wave-a', 'wave-b'] as const
   --liq-b: #4a5263;
 }
 
-.orb-wrap.is-over {
+/* 风险等级配色：金（正常）→ 琥珀 → 橙 → 红 → 深红（严重） */
+.orb-wrap.lv-warm {
+  --liq: 251, 191, 36;
+  --liq-a: #f6c453;
+  --liq-b: #b8862c;
+}
+
+.orb-wrap.lv-alert {
+  --liq: 251, 146, 60;
+  --liq-a: #f0904e;
+  --liq-b: #a95a25;
+  animation-duration: 3.6s;
+}
+
+.orb-wrap.lv-danger {
   --liq: 248, 113, 113;
   --liq-a: #e2706a;
   --liq-b: #9e3f3c;
   animation-duration: 2.8s;
 }
 
-.orb-wrap.is-over .orb {
+.orb-wrap.lv-danger .orb {
   animation-duration: 2.4s;
 }
 
-.orb-wrap.is-over .orb-glow {
+.orb-wrap.lv-danger .orb-glow {
   animation-duration: 1.5s;
 }
 
-.orb-wrap.is-over .orb-center b {
-  color: #fff0f0;
+.orb-wrap.lv-critical {
+  --liq: 244, 63, 94;
+  --liq-a: #ef4761;
+  --liq-b: #8f1f31;
+  animation-duration: 2.2s;
+}
+
+.orb-wrap.lv-critical .orb {
+  animation-duration: 1.8s;
+}
+
+.orb-wrap.lv-critical .orb-glow {
+  animation-duration: 1.1s;
+}
+
+.orb-wrap.lv-critical .orb-center b,
+.orb-wrap.lv-danger .orb-center b {
+  color: #fff0f2;
   text-shadow:
-    0 0 14px rgba(248, 113, 113, 0.8),
+    0 0 14px rgba(248, 113, 113, 0.75),
     0 1px 4px rgba(0, 0, 0, 0.9);
 }
 

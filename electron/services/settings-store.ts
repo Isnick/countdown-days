@@ -8,8 +8,9 @@ import { app } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
-import { CLOSE_ACTIONS, DEFAULTS, LIMITS, PATTERNS, TRENDING } from '../../shared/constants'
-import type { CloseAction, Settings, WindowPosition } from '../../shared/types'
+import { CLOSE_ACTIONS, BOARD_MODULES, DEFAULTS, LIMITS, PATTERNS, TRENDING } from '../../shared/constants'
+import { hmToMinutes, minutesToHm } from '../../shared/date'
+import type { BoardModuleId, CloseAction, DashboardLayout, Settings, WindowPosition } from '../../shared/types'
 
 let current: Settings = { ...DEFAULTS }
 let cachedFile = ''
@@ -59,6 +60,34 @@ function safeModel(value: unknown, fallback: string): string {
 }
 
 /**
+ * 看板布局：只认已知模块 id，丢重复项，缺的按默认顺序补在末尾
+ * （这样以后新增模块时，老配置文件也能把它显示出来）。
+ * 全隐藏会让看板一片空白，至少留一个可见。
+ */
+function safeDashboard(value: unknown): DashboardLayout {
+  const raw = (value && typeof value === 'object' ? value : {}) as Partial<DashboardLayout>
+  const known = new Set<string>(BOARD_MODULES.map((m) => m.id))
+
+  const order: BoardModuleId[] = []
+  for (const id of Array.isArray(raw.order) ? raw.order : []) {
+    if (known.has(id) && !order.includes(id as BoardModuleId)) order.push(id as BoardModuleId)
+  }
+  for (const module of BOARD_MODULES) {
+    if (!order.includes(module.id)) order.push(module.id)
+  }
+
+  const hidden = [
+    ...new Set(
+      (Array.isArray(raw.hidden) ? raw.hidden : []).filter((id): id is BoardModuleId => known.has(String(id)))
+    )
+  ]
+  // 一个都不显示的话，留第一个兜底
+  if (hidden.length >= order.length) hidden.length = order.length - 1
+
+  return { order, hidden }
+}
+
+/**
  * 用户可能手改文件、也可能传奇怪的 IPC，落盘前统一消毒一遍。
  */
 export function normalizeSettings(raw: Partial<Settings> | null | undefined): Settings {
@@ -67,6 +96,9 @@ export function normalizeSettings(raw: Partial<Settings> | null | undefined): Se
   const out: Settings = {
     workStart: safeTime(s.workStart, DEFAULTS.workStart),
     workEnd: safeTime(s.workEnd, DEFAULTS.workEnd),
+    lunchStart: safeTime(s.lunchStart, DEFAULTS.lunchStart),
+    lunchEnd: safeTime(s.lunchEnd, DEFAULTS.lunchEnd),
+    lunchEnabled: s.lunchEnabled !== false,
     workDays: (Array.isArray(s.workDays) ? s.workDays : DEFAULTS.workDays)
       .map(Number)
       .filter((d) => d >= 1 && d <= 7),
@@ -81,6 +113,7 @@ export function normalizeSettings(raw: Partial<Settings> | null | undefined): Se
     closeAction: safeCloseAction(s.closeAction),
     lowMemoryMode: s.lowMemoryMode === true,
     miniPosition: safePosition(s.miniPosition),
+    dashboard: safeDashboard(s.dashboard),
     trendingEnabled: s.trendingEnabled !== false,
     trendingPollHours: Math.min(
       TRENDING.pollHours.max,
@@ -90,7 +123,8 @@ export function normalizeSettings(raw: Partial<Settings> | null | undefined): Se
       )
     ),
     aiBaseUrl: safeUrl(s.aiBaseUrl, DEFAULTS.aiBaseUrl),
-    aiModel: safeModel(s.aiModel, DEFAULTS.aiModel)
+    aiModel: safeModel(s.aiModel, DEFAULTS.aiModel),
+    marketEnabled: s.marketEnabled !== false
   }
 
   // 去重 + 兜底：一天都不选的话倒计时没法算
@@ -101,6 +135,25 @@ export function normalizeSettings(raw: Partial<Settings> | null | undefined): Se
   if (out.workEnd <= out.workStart) {
     out.workStart = DEFAULTS.workStart
     out.workEnd = DEFAULTS.workEnd
+  }
+
+  // 午休必须落在上下班之间、且起点早于终点，否则退回默认窗口。
+  // 极端作息（比如 22:00 才上班）里连默认窗口都塞不下，就当作没有午休，
+  // 免得「上午段」被一个越界的午休直接吃掉。
+  const workStartMin = hmToMinutes(out.workStart)
+  const workEndMin = hmToMinutes(out.workEnd)
+  const lunchStartMin = hmToMinutes(out.lunchStart)
+  const lunchEndMin = hmToMinutes(out.lunchEnd)
+  const lunchOk = lunchStartMin < lunchEndMin && lunchStartMin >= workStartMin && lunchEndMin <= workEndMin
+  if (!lunchOk) {
+    const fallbackStart = Math.max(workStartMin, hmToMinutes(DEFAULTS.lunchStart))
+    const fallbackEnd = Math.min(workEndMin, hmToMinutes(DEFAULTS.lunchEnd))
+    if (fallbackStart < fallbackEnd) {
+      out.lunchStart = minutesToHm(fallbackStart)
+      out.lunchEnd = minutesToHm(fallbackEnd)
+    } else {
+      out.lunchEnabled = false
+    }
   }
 
   return out

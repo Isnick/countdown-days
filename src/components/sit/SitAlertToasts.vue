@@ -2,15 +2,18 @@
 /**
  * 久坐提醒气泡（应用内提醒）
  * 系统通知可能被系统设置拦掉，所以窗口里再兜一层：有声音 + 两个可点的动作。
- * 外部通过 ref.push(minutes) 塞入一条提醒。
+ * 外部通过 ref.push(minutes, level) 塞入一条提醒；level 决定气泡边框颜色与危害文案。
  */
 import { ref } from 'vue'
 import { COPY, LIMITS, TIMING } from '@shared/constants'
+import { sitLevelByKey } from '@shared/sit'
 import { useSit } from '@/composables/useSit'
 
 interface ToastItem {
   id: number
   minutes: number
+  level: string
+  hazard: string
   leaving: boolean
 }
 
@@ -30,9 +33,15 @@ function dismiss(id: number): void {
   }, TIMING.toastLeaveMs)
 }
 
-function push(minutes: number): void {
+function push(minutes: number, level = 'alert'): void {
   seq += 1
-  const item: ToastItem = { id: seq, minutes, leaving: false }
+  const item: ToastItem = {
+    id: seq,
+    minutes,
+    level,
+    hazard: sitLevelByKey(level).hazard,
+    leaving: false
+  }
   items.value.push(item)
   window.setTimeout(() => dismiss(item.id), TIMING.toastDurationMs)
 }
@@ -52,10 +61,10 @@ defineExpose({ push })
       v-for="item in items"
       :key="item.id"
       class="toast"
-      :class="{ leaving: item.leaving }"
+      :class="[`lv-${item.level}`, { leaving: item.leaving }]"
     >
       <h4><i>🪑</i>{{ COPY.sitAlert.title }}</h4>
-      <p>{{ COPY.sitAlert.toastBody(item.minutes) }}</p>
+      <p>{{ COPY.sitAlert.toastBody(item.minutes, item.hazard) }}</p>
       <div class="toast-actions">
         <el-button type="primary" size="small" @click="act(item.id, 'stand')">我起来活动了</el-button>
         <el-button size="small" @click="act(item.id, 'snooze')">{{ snoozeMinutes }} 分钟后再提醒</el-button>
@@ -76,13 +85,34 @@ defineExpose({ push })
 }
 
 .toast {
+  --toast-tone: 245, 194, 107;
   width: 296px;
   padding: 14px 15px 13px;
   border-radius: 14px;
-  border: 1px solid rgba(245, 194, 107, 0.34);
+  border: 1px solid rgba(var(--toast-tone), 0.34);
   background: linear-gradient(180deg, #20222b, #171a22);
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
   animation: toast-in 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+/* 越坐越久，气泡边框跟着从金变为橙红 */
+.toast.lv-warm {
+  --toast-tone: 251, 191, 36;
+}
+
+.toast.lv-alert {
+  --toast-tone: 251, 146, 60;
+}
+
+.toast.lv-danger {
+  --toast-tone: 248, 113, 113;
+}
+
+.toast.lv-critical {
+  --toast-tone: 244, 63, 94;
+  box-shadow:
+    0 18px 40px rgba(0, 0, 0, 0.5),
+    0 0 0 1px rgba(244, 63, 94, 0.28);
 }
 
 .toast.leaving {
@@ -95,6 +125,7 @@ defineExpose({ push })
   display: flex;
   align-items: center;
   gap: 7px;
+  color: #eef2fa;
 }
 
 .toast h4 i {

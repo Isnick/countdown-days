@@ -37,6 +37,12 @@ export function hmToMinutes(hm: string): number {
   return (h || 0) * 60 + (m || 0)
 }
 
+/** 当天第几分钟 → HH:MM（hmToMinutes 的逆运算，落在 [0,1439] 之外会先夹回边界） */
+export function minutesToHm(minutes: number): string {
+  const total = Math.min(1439, Math.max(0, Math.round(minutes)))
+  return `${pad2(Math.floor(total / 60))}:${pad2(total % 60)}`
+}
+
 /** 某时刻是当天第几分钟 */
 export function minutesOfDay(d: Date): number {
   return d.getHours() * 60 + d.getMinutes()

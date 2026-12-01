@@ -9,7 +9,8 @@
  * 两个隐藏手势：拖顶部移动、双击回到主界面。悬停时会浮出一个「展开」按钮兜底。
  */
 import { computed, onMounted, onUnmounted } from 'vue'
-import { COPY } from '@shared/constants'
+import { COPY, TIMING } from '@shared/constants'
+import { SIT_SEGMENT_LABEL, sitLevelOf } from '@shared/sit'
 import { bridge } from '@/api/bridge'
 import { useClock } from '@/composables/useClock'
 import { useSettings } from '@/composables/useSettings'
@@ -18,7 +19,7 @@ import { useWorkCountdown } from '@/composables/useWorkCountdown'
 
 const now = useClock()
 const { settings, load: loadSettings, applyRemote } = useSettings()
-const { state: sit, load: loadSit, apply: applySit } = useSit()
+const { state: sit, syncedAt, load: loadSit, apply: applySit } = useSit()
 
 const view = useWorkCountdown(now, settings)
 
@@ -40,26 +41,34 @@ const RING_LEN = 2 * Math.PI * RING_R
 
 const sitView = computed(() => {
   const state = sit.value
-  const elapsed = state ? Math.max(0, now.value.getTime() - state.since) : 0
+  if (!state) return { minutes: 0, ratio: 0, tone: 'off', text: '—', tip: '正在读取久坐状态' }
+
+  // 累计值来自主进程推送，两次推送之间的时间自己补（最多补一个心跳周期，
+  // 免得休眠唤醒后时钟跳变把数字一下顶到几百分钟）；暂停时不再增长
+  const live = state.tracking
+    ? Math.min(Math.max(0, now.value.getTime() - syncedAt.value), TIMING.sitMaxStepMs)
+    : 0
+  const elapsed = Math.max(0, state.elapsedMs + live)
   const minutes = Math.floor(elapsed / 60_000)
 
-  if (!state || !state.enabled) {
+  if (!state.enabled) {
     return { minutes, ratio: 0, tone: 'off', text: '—', tip: '久坐提醒已关闭' }
   }
   if (!state.tracking) {
-    return { minutes, ratio: 0, tone: 'idle', text: '—', tip: '当前不在久坐计时段' }
+    // 午休和下班后都是「暂停」：数字停在上一次读数，不清零
+    const where =
+      state.segment === 'lunch' ? `午休 ${state.lunchStart}—${state.lunchEnd}，不计时` : '当前计时段外，不计时'
+    return { minutes, ratio: 0, tone: 'idle', text: String(minutes), tip: `已坐 ${minutes} 分钟 · ${where}` }
   }
 
+  const level = sitLevelOf(elapsed, state.intervalMin)
   const ratio = Math.min(1, elapsed / (state.intervalMin * 60_000))
-  const over = ratio >= 1
   return {
     minutes,
     ratio,
-    tone: over ? 'over' : 'ok',
+    tone: level.key,
     text: String(minutes),
-    tip: over
-      ? `已坐 ${minutes} 分钟，该起来活动一下了`
-      : `已坐 ${minutes} 分钟 · 每 ${state.intervalMin} 分钟提醒一次`
+    tip: `已坐 ${minutes} 分钟 · ${SIT_SEGMENT_LABEL[state.segment]} · ${level.name}：${level.hazard}`
   }
 })
 
@@ -283,8 +292,26 @@ onUnmounted(() => {
     stroke 0.3s ease;
 }
 
-.ring-wrap.is-over .ring-fill {
-  stroke: var(--gold);
+/* 久坐环配色跟主界面一致：金 → 琥珀 → 橙 → 红 → 深红 */
+.ring-wrap.is-warm .ring-fill {
+  stroke: #fbbf24;
+}
+
+.ring-wrap.is-alert .ring-fill {
+  stroke: #fb923c;
+}
+
+.ring-wrap.is-danger .ring-fill {
+  stroke: #f87171;
+}
+
+.ring-wrap.is-critical .ring-fill {
+  stroke: #f43f5e;
+}
+
+.ring-wrap.is-danger .ring-text,
+.ring-wrap.is-critical .ring-text {
+  color: #ffd9dd;
 }
 
 .ring-wrap.is-idle .ring-fill,
@@ -313,9 +340,11 @@ onUnmounted(() => {
   color: #6f7c90;
 }
 
-/* 已经坐超时了，轻轻跳一下 —— 用余光就能注意到，又不至于烦人 */
+/* 到点之后轻轻跳一下 —— 用余光就能注意到，又不至于烦人 */
 @media (prefers-reduced-motion: no-preference) {
-  .ring-wrap.is-over {
+  .ring-wrap.is-alert,
+  .ring-wrap.is-danger,
+  .ring-wrap.is-critical {
     animation: ring-pulse 1.9s ease-in-out infinite;
   }
 }

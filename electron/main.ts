@@ -10,9 +10,11 @@
 
 import { app, BrowserWindow, globalShortcut, Menu, Notification, powerMonitor, dialog } from 'electron'
 import { APP, COPY, IPC } from '../shared/constants'
+import { sitLevelByKey } from '../shared/sit'
 import { getSettings, loadSettings, peekLowMemoryMode, updateSettings } from './services/settings-store'
 import { SitService } from './services/sit-service'
 import { TrendingService } from './services/trending-service'
+import { MarketService } from './services/market-service'
 import { loadSecrets } from './services/secrets-store'
 import { createMainWindow, registerShortcuts } from './services/window-manager'
 import { createMini, destroyMini, isMiniOpen } from './services/mini-window'
@@ -54,15 +56,16 @@ function broadcast(channel: string, payload: unknown): void {
 
 const sit = new SitService({
   onState: (state) => broadcast(IPC.sitState, state),
-  onAlert: ({ minutes }) => {
+  onAlert: ({ minutes, alertsToday, level }) => {
+    const hazard = sitLevelByKey(level).hazard
     if (getSettings().sitNotify && Notification.isSupported()) {
       new Notification({
         title: COPY.sitAlert.title,
-        body: COPY.sitAlert.body(minutes),
+        body: COPY.sitAlert.body(minutes, hazard),
         silent: false
       }).show()
     }
-    send(IPC.sitAlert, { minutes, alertsToday: sit.getState().alertsToday })
+    send(IPC.sitAlert, { minutes, alertsToday, level })
     // 任务栏图标闪烁，窗口不在前台也能注意到
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFocused()) mainWindow.flashFrame(true)
   }
@@ -72,6 +75,12 @@ const sit = new SitService({
  * 技术雷达：定时抓 GitHub 热门 → 快照入库 → AI 解读 → 推给所有窗口。
  */
 const trending = new TrendingService((state) => broadcast(IPC.trendingChanged, state))
+
+/**
+ * 行情看板：上证指数 + 涨跌停家数 + 伦敦金。
+ * 抓取周期自己算（盘中一分钟、收盘后十分钟），抓到就推给所有窗口。
+ */
+const market = new MarketService((snap) => broadcast(IPC.marketChanged, snap))
 
 /** 把窗口叫回前台（托盘点击 / 重复启动 / 从托盘菜单显示） */
 function showMainWindow(): void {
@@ -201,7 +210,8 @@ registerIpc({
   sit,
   hideToTray,
   mini: { toggle: toggleMini, expand: expandMini },
-  trending
+  trending,
+  market
 })
 
 // ---------- 单实例：重复启动时聚焦已有窗口 ----------
@@ -219,9 +229,14 @@ if (!gotLock) {
     openWindow()
     sit.start()
     void trending.start()
+    market.start()
+
 
     // 睡眠期间定时器会停摆，醒来后如果已经错过一轮就补抓
-    powerMonitor.on('resume', () => trending.onResume())
+    powerMonitor.on('resume', () => {
+      trending.onResume()
+      market.onResume()
+    })
 
     // 全局快捷键：窗口收进托盘、主界面不在前台时也能一把切出胶囊。
     // 注册失败通常是别的程序占了这组键，那就只能从标题栏按钮进，不影响使用。
@@ -242,6 +257,7 @@ app.on('before-quit', () => {
 app.on('window-all-closed', () => {
   sit.stop()
   trending.stop()
+  market.stop()
   destroyMini()
   destroyTray()
   if (process.platform !== 'darwin') app.quit()

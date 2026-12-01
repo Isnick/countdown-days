@@ -13,6 +13,7 @@ import type {
   AppAction,
   AppMeta,
   DesktopApi,
+  MarketSnapshot,
   MemoryStats,
   NotifyResult,
   SecretField,
@@ -67,11 +68,16 @@ const api: DesktopApi = {
   saveSecrets: (patch: Partial<Record<SecretField, string>>) =>
     ipcRenderer.invoke(IPC.secretsSave, patch) as Promise<SecretStatus>,
 
+  // ---- 行情看板 ----
+  marketSnapshot: () => ipcRenderer.invoke(IPC.marketGet) as Promise<MarketSnapshot>,
+  marketRefresh: () => ipcRenderer.invoke(IPC.marketRefresh) as Promise<MarketSnapshot>,
+
   // ---- 主进程推送 ----
   onSitState: (cb) => subscribe<SitState>(IPC.sitState, cb),
   onSitAlert: (cb) => subscribe<SitAlertPayload>(IPC.sitAlert, cb),
   onSettingsChanged: (cb) => subscribe<SettingsPayload>(IPC.settingsChanged, cb),
-  onTrendingChanged: (cb) => subscribe<TrendingState>(IPC.trendingChanged, cb)
+  onTrendingChanged: (cb) => subscribe<TrendingState>(IPC.trendingChanged, cb),
+  onMarketChanged: (cb) => subscribe<MarketSnapshot>(IPC.marketChanged, cb)
 }
 
 contextBridge.exposeInMainWorld('api', api)
